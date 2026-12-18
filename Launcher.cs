@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -9,12 +9,15 @@ using System.Security.Cryptography;
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
 
-// Startet das Glücksrad aus einer einzigen EXE.
-// Die HTML-Seite steckt als Ressource in der EXE und wird beim Start nach
-// %LOCALAPPDATA%\Gluecksrad entpackt. Der feste Pfad ist wichtig, damit der
-// Browser die gespeicherten Namen und das Logo wiederfindet.
+/// <summary>
+/// Starts the wheel app from a single EXE. The web assets are embedded as
+/// resources and extracted to %LOCALAPPDATA%\Gluecksrad so the browser keeps a
+/// stable origin for localStorage (names/logo/settings).
+/// </summary>
 internal static class Launcher
 {
+    private static readonly string[] WebAssets = { "index.html", "styles.css", "app.js" };
+
     private static readonly string AppFolder = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Gluecksrad");
@@ -22,74 +25,84 @@ internal static class Launcher
     [STAThread]
     private static void Main()
     {
-        string pagePath = ExtractPage();
+        string pagePath = ExtractWebAssets();
         string pageUrl = new Uri(pagePath).AbsoluteUri;
 
-        // Edge kann ein Fenster ohne Adressleiste öffnen ("App-Modus").
-        // Klappt das nicht, öffnen wir die Seite im Standardbrowser.
-        if (!OpenInEdgeWindow(pageUrl))
+        // Prefer an Edge app window (no address bar). Fall back to the default browser.
+        if (!OpenInEdgeAppWindow(pageUrl))
         {
             Process.Start(pagePath);
         }
     }
 
-    private static string ExtractPage()
+    private static string ExtractWebAssets()
     {
         Directory.CreateDirectory(AppFolder);
-        string pagePath = Path.Combine(AppFolder, "index.html");
+        Assembly assembly = Assembly.GetExecutingAssembly();
 
-        using (Stream resource = OpenEmbeddedPage())
+        foreach (string assetName in WebAssets)
+        {
+            byte[] content = ReadEmbeddedResource(assembly, assetName);
+            WriteIfChanged(Path.Combine(AppFolder, assetName), content);
+        }
+
+        return Path.Combine(AppFolder, "index.html");
+    }
+
+    private static byte[] ReadEmbeddedResource(Assembly assembly, string resourceName)
+    {
+        using (Stream resource = OpenEmbeddedResource(assembly, resourceName))
         using (var buffer = new MemoryStream())
         {
             resource.CopyTo(buffer);
-            byte[] page = buffer.ToArray();
-
-            // Nur schreiben, wenn sich die Seite geändert hat – sonst bleibt
-            // die Datei samt Browser-Speicher unberührt.
-            if (!File.Exists(pagePath) || !HasContent(pagePath, page))
-            {
-                File.WriteAllBytes(pagePath, page);
-            }
+            return buffer.ToArray();
         }
-
-        return pagePath;
     }
 
-    private static Stream OpenEmbeddedPage()
+    private static Stream OpenEmbeddedResource(Assembly assembly, string resourceName)
     {
-        Assembly assembly = Assembly.GetExecutingAssembly();
-
         foreach (string name in assembly.GetManifestResourceNames())
         {
-            if (name == "index.html" || name.EndsWith(".index.html", StringComparison.OrdinalIgnoreCase))
+            if (name == resourceName || name.EndsWith("." + resourceName, StringComparison.OrdinalIgnoreCase))
             {
-                return assembly.GetManifestResourceStream(name);
+                Stream stream = assembly.GetManifestResourceStream(name);
+                if (stream != null)
+                {
+                    return stream;
+                }
             }
         }
 
-        throw new InvalidOperationException("Die eingebettete index.html fehlt.");
+        throw new InvalidOperationException("Embedded resource missing: " + resourceName);
     }
 
-    private static bool HasContent(string path, byte[] expected)
+    private static void WriteIfChanged(string path, byte[] content)
+    {
+        if (File.Exists(path) && HasSameContent(path, content))
+        {
+            return;
+        }
+
+        File.WriteAllBytes(path, content);
+    }
+
+    private static bool HasSameContent(string path, byte[] expected)
     {
         using (var sha = SHA256.Create())
         {
-            byte[] actual = sha.ComputeHash(File.ReadAllBytes(path));
-            byte[] wanted = sha.ComputeHash(expected);
-            return Convert.ToBase64String(actual) == Convert.ToBase64String(wanted);
+            byte[] actualHash = sha.ComputeHash(File.ReadAllBytes(path));
+            byte[] expectedHash = sha.ComputeHash(expected);
+            return Convert.ToBase64String(actualHash) == Convert.ToBase64String(expectedHash);
         }
     }
 
-    private static bool OpenInEdgeWindow(string pageUrl)
+    private static bool OpenInEdgeAppWindow(string pageUrl)
     {
         string[] candidates =
         {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-                @"Microsoft\Edge\Application\msedge.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                @"Microsoft\Edge\Application\msedge.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                @"Microsoft\Edge\Application\msedge.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft\Edge\Application\msedge.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Microsoft\Edge\Application\msedge.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Edge\Application\msedge.exe"),
         };
 
         foreach (string edgePath in candidates)
@@ -101,15 +114,17 @@ internal static class Launcher
 
             try
             {
-                var startInfo = new ProcessStartInfo(edgePath);
-                startInfo.Arguments = "--app=\"" + pageUrl + "\" --window-size=1440,1000";
-                startInfo.UseShellExecute = false;
+                var startInfo = new ProcessStartInfo(edgePath)
+                {
+                    Arguments = "--app=\"" + pageUrl + "\" --window-size=1440,1000",
+                    UseShellExecute = false,
+                };
                 Process.Start(startInfo);
                 return true;
             }
             catch
             {
-                // Nächsten Kandidaten versuchen, notfalls Standardbrowser.
+                // Try next candidate; fall back to default browser.
             }
         }
 

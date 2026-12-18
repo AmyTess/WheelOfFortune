@@ -9,7 +9,11 @@ if not exist "%CSC%" (
   exit /b 1
 )
 
-"%CSC%" /nologo /target:winexe /out:Gluecksrad.exe /win32icon:Gluecksrad.ico /resource:index.html,index.html /optimize+ Launcher.cs
+"%CSC%" /nologo /target:winexe /out:Gluecksrad.exe /win32icon:Gluecksrad.ico ^
+  /resource:index.html,index.html ^
+  /resource:styles.css,styles.css ^
+  /resource:app.js,app.js ^
+  /optimize+ Launcher.cs
 if errorlevel 1 (
   echo.
   echo Der Build ist fehlgeschlagen.
